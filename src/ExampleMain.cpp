@@ -1,228 +1,222 @@
-// ------------------------------------------------------------
-// ExampleMain.cpp
-// ------------------------------------------------------------
-
 #include <GigaLearnCPP/Learner.h>
 
-// ---------- RLGymCPP headers indispensables ----------
-#include <RLGymCPP/Rewards/Reward.h>               // classe de base Reward
-#include <RLGymCPP/Rewards/ZeroSumReward.h>        // ZeroSumReward (lambda)
+#include <RLGymCPP/Rewards/CommonRewards.h>
+#include <RLGymCPP/Rewards/ZeroSumReward.h>
 #include <RLGymCPP/TerminalConditions/NoTouchCondition.h>
 #include <RLGymCPP/TerminalConditions/GoalScoreCondition.h>
+#include <RLGymCPP/OBSBuilders/DefaultObs.h>
 #include <RLGymCPP/OBSBuilders/AdvancedObs.h>
+#include <RLGymCPP/StateSetters/KickoffState.h>
 #include <RLGymCPP/StateSetters/RandomState.h>
 #include <RLGymCPP/ActionParsers/DefaultAction.h>
 
-#include <RLGymCPP/Env.h>          // EnvCreateResult, WeightedReward, etc.
-#include <RLGymCPP/Arena.h>        // Arena, GameMode, Team
-#include <RLGymCPP/Report.h>       // Report (pour le callback)
-#include <RLGymCPP/Action.h>       // Action (type passé à GetReward)
-#include <RLGymCPP/GameState.h>    // GameState
-#include <RLGymCPP/PlayerData.h>   // PlayerData
-#include <RLGymCPP/Math/Vec.h>     // Vec, RS_MAX, etc.
+using namespace GGL; // GigaLearn
+using namespace RLGC; // RLGymCPP
 
-#include <memory>                  // std::shared_ptr, std::make_shared
-#include <vector>
-#include <cstdlib>                 // rand()
-#include <ctime>                   // time()
-#include <iostream>
-#include <string>
+// Create the RLGymCPP environment for each of our games
+EnvCreateResult EnvCreateFunc(int index) {
+    // These are ok rewards that will produce a scoring bot in ~100m steps
+    std::vector<WeightedReward> rewards = {
+        // Movement
+        { new AirReward(), 0.25f },
+        
+        // Player-ball
+        { new FaceBallReward(), 0.25f },
+        { new VelocityPlayerToBallReward(), 4.f },
+        { new StrongTouchReward(20, 100), 60 },
+        
+        // Ball-goal
+        { new ZeroSumReward(new VelocityBallToGoalReward(), 1), 2.0f },
+        
+        // Boost
+        { new PickupBoostReward(), 10.f },
+        { new SaveBoostReward(), 0.2f },
+        
+        // Game events
+        { new ZeroSumReward(new BumpReward(), 0.5f), 20 },
+        { new ZeroSumReward(new DemoReward(), 0.5f), 80 },
+        { new GoalReward(), 150 }
+    };
 
-using namespace GGL;   // GigaLearnCPP
-using namespace RLGC;  // RLGymCPP
+    std::vector<TerminalCondition*> terminalConditions = {
+        new NoTouchCondition(10),
+        new GoalScoreCondition()
+    };
 
-// ------------------------------------------------------------
-// 1️⃣  Rewards personnalisés
-// ------------------------------------------------------------
-
-// Reward : vitesse vers la balle
-class VelocityBallReward : public Reward {
-public:
-    // Signature **exacte** de la classe de base
-    // (state, player, prevAction) — l'ordre est important !
-    float GetReward(const GameState& state,
-                    const PlayerData& player,
-                    const Action& /*prevAction*/) const override
-    {
-        Vec dirToBall = (state.ball.pos - player.pos).Normalized();
-        // RS_MAX(x,0) = max(x,0) — macro fournie par RLGymCPP
-        return RS_MAX(0.0f, player.vel.Dot(dirToBall)) * 0.001f;
-    }
-};
-
-// Reward : touche balle (simple booléen)
-class TouchReward : public Reward {
-public:
-    float GetReward(const GameState& /*state*/,
-                    const PlayerData& player,
-                    const Action& /*prevAction*/) const override
-    {
-        // player.ballTouchedStep vaut true pendant le step où la balle a été touchée
-        return player.ballTouchedStep ? 0.1f : 0.0f;
-    }
-};
-
-// Reward : touche aérienne (balles en l'air + joueur en l'air)
-class AerialReward : public Reward {
-public:
-    float GetReward(const GameState& state,
-                    const PlayerData& player,
-                    const Action& /*prevAction*/) const override
-    {
-        if (!player.isOnGround &&               // le joueur est en l'air
-            player.ballTouchedStep &&           // il a touché la balle
-            state.ball.pos.z > 200.0f)          // la balle était haute
-        {
-            return 0.2f;
-        }
-        return 0.0f;
-    }
-};
-
-// ------------------------------------------------------------
-// 2️⃣  Fonction de création d'environnement (EnvCreateFunc)
-// ------------------------------------------------------------
-EnvCreateResult EnvCreateFunc(int /*index*/)
-{
-    // ---------- Rewards ----------
-    std::vector<WeightedReward> rewards;
-
-    // 1) Nos trois rewards personnalisés
-    rewards.emplace_back(std::make_shared<VelocityBallReward>(), 1.0f);
-    rewards.emplace_back(std::make_shared<TouchReward>(),        1.0f);
-    rewards.emplace_back(std::make_shared<AerialReward>(),       1.0f);
-
-    // 2) ZeroSumReward — on le crée avec une lambda qui renvoie 0.
-    //    Vous pouvez remplacer la lambda par n'importe quelle fonction
-    //    qui retourne un float (ex. la somme de vos rewards, etc.).
-    auto zeroSum = std::make_shared<ZeroSumReward>([](const GameState&,
-                                                      const PlayerData&) -> float
-    {
-        return 0.0f;          // aucune récompense supplémentaire
-    });
-    rewards.emplace_back(zeroSum, 1.0f);
-
-    // ---------- Terminal conditions ----------
-    std::vector<std::unique_ptr<TerminalCondition>> terminalConditions;
-    terminalConditions.emplace_back(std::make_unique<NoTouchCondition>(5)); // 5 s sans toucher
-    terminalConditions.emplace_back(std::make_unique<GoalScoreCondition>()); // but marqué
-
-    // ---------- Arena (2 v 2) ----------
-    const int playersPerTeam = 2;
+    // Make the arena
+    int playersPerTeam = 1;
     auto arena = Arena::Create(GameMode::SOCCAR);
-    for (int i = 0; i < playersPerTeam; ++i) {
+    for (int i = 0; i < playersPerTeam; i++) {
         arena->AddCar(Team::BLUE);
         arena->AddCar(Team::ORANGE);
     }
 
-    // ---------- Assemblage du résultat ----------
-    return EnvCreateResult{
-        std::move(rewards),
-        std::move(terminalConditions),
-        std::make_shared<AdvancedObs>(),
-        std::make_shared<DefaultAction>(),
-        std::make_shared<RandomState>(),
-        arena
-    };
+    EnvCreateResult result = {};
+    result.actionParser = new DefaultAction();
+    result.obsBuilder = new AdvancedObs();
+    result.stateSetter = new KickoffState();
+    result.terminalConditions = terminalConditions;
+    result.rewards = rewards;
+    result.arena = arena;
+
+    return result;
 }
 
-// ------------------------------------------------------------
-// 3️⃣  Callback pour les rapports d'entraînement
-// ------------------------------------------------------------
-void TrainingCallback(const Report& report) {
-    std::cout << "=== Training Report ===" << std::endl;
-    std::cout << "Step: " << report.stepCount << std::endl;
-    std::cout << "Episode: " << report.episodeCount << std::endl;
-    std::cout << "Mean Reward: " << report.meanReward << std::endl;
-    std::cout << "Episode Length: " << report.episodeLength << std::endl;
-    std::cout << std::endl;
-}
+void StepCallback(Learner* learner, const std::vector<GameState>& states, Report& report) {
+    // To prevent expensive metrics from eating at performance, we will only run them on 1/4th of steps
+    // This doesn't really matter unless you have expensive metrics (which this example doesn't)
+    bool doExpensiveMetrics = (rand() % 4) == 0;
 
-// ------------------------------------------------------------
-// 4️⃣  MAIN - Fonction principale avec boucle d'entraînement
-// ------------------------------------------------------------
-int main(int argc, char* argv[])
-{
-    std::cout << "=== GigaLearnBot Training Started ===" << std::endl;
-    
-    // Seed pour la reproductibilité
-    std::srand(static_cast<unsigned int>(std::time(nullptr)));
-    
-    try {
-        // Configuration de l'entraînement
-        LearnerConfig config;
-        
-        // Paramètres de base
-        config.numEnvs = 4;                    // Nombre d'environnements parallèles
-        config.maxSteps = 10000000;            // Nombre maximum de steps d'entraînement
-        config.timestepsPerIteration = 2048;   // Steps par itération
-        config.learningRate = 3e-4f;           // Taux d'apprentissage
-        config.gamma = 0.99f;                  // Facteur de discount
-        config.gae_lambda = 0.95f;             // GAE lambda
-        
-        // Paramètres PPO
-        config.clipRange = 0.2f;               // Clipping range pour PPO
-        config.valueClipRange = 0.2f;          // Clipping pour value function
-        config.entropyCoeff = 0.01f;           // Coefficient d'entropie
-        config.valueCoeff = 0.5f;              // Coefficient pour value loss
-        config.maxGradNorm = 0.5f;             // Max gradient norm
-        config.numEpochs = 10;                 // Époques par mise à jour
-        config.batchSize = 64;                 // Taille des mini-batches
-        
-        // Paramètres de sauvegarde
-        config.saveInterval = 100000;          // Sauvegarder tous les 100k steps
-        config.logInterval = 1000;             // Logger tous les 1k steps
-        
-        // Gestion des checkpoints existants
-        std::string checkpointPath = "";
-        if (argc > 1) {
-            checkpointPath = argv[1];
-            std::cout << "Loading checkpoint from: " << checkpointPath << std::endl;
-        } else {
-            std::cout << "No checkpoint specified. Starting from scratch." << std::endl;
-            std::cout << "Usage: " << argv[0] << " [checkpoint_path]" << std::endl;
+    // Add our metrics
+    for (auto& state : states) {
+        if (doExpensiveMetrics) {
+            for (auto& player : state.players) {
+                report.AddAvg("Player/In Air Ratio", !player.isOnGround);
+                report.AddAvg("Player/Ball Touch Ratio", player.ballTouchedStep);
+                report.AddAvg("Player/Demoed Ratio", player.isDemoed);
+                report.AddAvg("Player/Speed", player.vel.Length());
+
+                Vec dirToBall = (state.ball.pos - player.pos).Normalized();
+                report.AddAvg("Player/Speed Towards Ball", RS_MAX(0, player.vel.Dot(dirToBall)));
+
+                report.AddAvg("Player/Boost", player.boost);
+
+                if (player.ballTouchedStep)
+                    report.AddAvg("Player/Touch Height", state.ball.pos.z);
+            }
         }
-        
-        // Créer le learner
-        auto learner = std::make_unique<Learner>(config);
-        
-        // Charger le checkpoint si spécifié
+
+        if (state.goalScored)
+            report.AddAvg("Game/Goal Speed", state.ball.vel.Length());
+    }
+}
+
+int main(int argc, char* argv[]) {
+    // Initialize RocketSim with collision meshes
+    // You need to update this path to point to your collision meshes!
+    std::string meshPath = "C:\\collision_meshes";
+    
+    // Check if user provided mesh path as argument
+    if (argc > 2) {
+        meshPath = argv[2];
+        std::cout << "Using collision meshes from: " << meshPath << std::endl;
+    } else {
+        std::cout << "Using default collision meshes path: " << meshPath << std::endl;
+        std::cout << "You can specify a different path as: " << argv[0] << " [checkpoint_path] [mesh_path]" << std::endl;
+    }
+
+    try {
+        RocketSim::Init(meshPath.c_str());
+        std::cout << "RocketSim initialized successfully!" << std::endl;
+    } catch (const std::exception& e) {
+        std::cerr << "Failed to initialize RocketSim: " << e.what() << std::endl;
+        std::cerr << "Please make sure the collision meshes path is correct!" << std::endl;
+        return -1;
+    }
+
+    // Make configuration for the learner
+    LearnerConfig cfg = {};
+    cfg.deviceType = LearnerDeviceType::GPU_CUDA;
+    cfg.tickSkip = 8;
+    cfg.actionDelay = cfg.tickSkip - 1; // Normal value in other RLGym frameworks
+
+    // Play around with this to see what the optimal is for your machine, more games will consume more RAM
+    cfg.numGames = 256;
+
+    // Leave this empty to use a random seed each run
+    // The random seed can have a strong effect on the outcome of a run
+    cfg.randomSeed = 123;
+
+    int tsPerItr = 50'000;
+    cfg.ppo.tsPerItr = tsPerItr;
+    cfg.ppo.batchSize = tsPerItr;
+    cfg.ppo.miniBatchSize = 50'000; // Lower this if too much VRAM is being allocated
+
+    // Using 2 epochs seems pretty optimal when comparing time training to skill
+    // Perhaps 1 or 3 is better for you, test and find out!
+    cfg.ppo.epochs = 1;
+
+    // This scales differently than "ent_coef" in other frameworks
+    // This is the scale for normalized entropy, which means you won't have to change it if you add more actions
+    cfg.ppo.entropyScale = 0.035f;
+
+    // Rate of reward decay
+    // Starting low tends to work out
+    cfg.ppo.gaeGamma = 0.99;
+
+    // Good learning rate to start
+    cfg.ppo.policyLR = 1.5e-4;
+    cfg.ppo.criticLR = 1.5e-4;
+
+    cfg.ppo.sharedHead.layerSizes = { 256, 256 };
+    cfg.ppo.policy.layerSizes = { 256, 256, 256 };
+    cfg.ppo.critic.layerSizes = { 256, 256, 256 };
+
+    auto optim = ModelOptimType::ADAM;
+    cfg.ppo.policy.optimType = optim;
+    cfg.ppo.critic.optimType = optim;
+    cfg.ppo.sharedHead.optimType = optim;
+
+    auto activation = ModelActivationType::RELU;
+    cfg.ppo.policy.activationType = activation;
+    cfg.ppo.critic.activationType = activation;
+    cfg.ppo.sharedHead.activationType = activation;
+
+    bool addLayerNorm = true;
+    cfg.ppo.policy.addLayerNorm = addLayerNorm;
+    cfg.ppo.critic.addLayerNorm = addLayerNorm;
+    cfg.ppo.sharedHead.addLayerNorm = addLayerNorm;
+
+    cfg.sendMetrics = true; // Send metrics
+    cfg.renderMode = false; // Don't render
+
+    std::cout << "=== GigaLearnBot Training Configuration ===" << std::endl;
+    std::cout << "Device: " << (cfg.deviceType == LearnerDeviceType::GPU_CUDA ? "CUDA GPU" : "CPU") << std::endl;
+    std::cout << "Games: " << cfg.numGames << std::endl;
+    std::cout << "Timesteps per Iteration: " << tsPerItr << std::endl;
+    std::cout << "Policy Learning Rate: " << cfg.ppo.policyLR << std::endl;
+    std::cout << "Critic Learning Rate: " << cfg.ppo.criticLR << std::endl;
+    std::cout << std::endl;
+
+    // Check for checkpoint loading
+    std::string checkpointPath = "";
+    if (argc > 1) {
+        checkpointPath = argv[1];
+        std::cout << "Checkpoint specified: " << checkpointPath << std::endl;
+    } else {
+        std::cout << "No checkpoint specified - starting from scratch" << std::endl;
+        std::cout << "Usage: " << argv[0] << " [checkpoint_path] [mesh_path]" << std::endl;
+    }
+
+    try {
+        // Make the learner with the environment creation function and the config we just made
+        Learner* learner = new Learner(EnvCreateFunc, cfg, StepCallback);
+
+        // Load checkpoint if provided
         if (!checkpointPath.empty()) {
             try {
                 learner->LoadCheckpoint(checkpointPath);
-                std::cout << "Checkpoint loaded successfully!" << std::endl;
+                std::cout << "✓ Checkpoint loaded successfully from: " << checkpointPath << std::endl;
             } catch (const std::exception& e) {
-                std::cerr << "Failed to load checkpoint: " << e.what() << std::endl;
-                std::cerr << "Starting training from scratch..." << std::endl;
+                std::cerr << "⚠ Failed to load checkpoint: " << e.what() << std::endl;
+                std::cerr << "⚠ Starting training from scratch instead..." << std::endl;
             }
         }
-        
-        // Enregistrer la fonction de création d'environnement
-        learner->SetEnvCreateFunction(EnvCreateFunc);
-        
-        // Enregistrer le callback pour les rapports
-        learner->SetReportCallback(TrainingCallback);
-        
-        std::cout << "Starting training loop..." << std::endl;
-        std::cout << "Configuration:" << std::endl;
-        std::cout << "  - Environments: " << config.numEnvs << std::endl;
-        std::cout << "  - Max Steps: " << config.maxSteps << std::endl;
-        std::cout << "  - Learning Rate: " << config.learningRate << std::endl;
-        std::cout << "  - Save Interval: " << config.saveInterval << std::endl;
+
         std::cout << std::endl;
-        
-        // Démarrer l'entraînement
-        learner->StartTraining();
-        
-        std::cout << "=== Training Completed Successfully ===" << std::endl;
-        
+        std::cout << "=== Starting GigaLearnBot Training ===" << std::endl;
+        std::cout << "Press Ctrl+C to stop training and save checkpoint" << std::endl;
+        std::cout << std::endl;
+
+        // Start learning!
+        learner->Start();
+
+        std::cout << "=== Training completed successfully! ===" << std::endl;
+
     } catch (const std::exception& e) {
         std::cerr << "Training failed with error: " << e.what() << std::endl;
         return -1;
-    } catch (...) {
-        std::cerr << "Training failed with unknown error!" << std::endl;
-        return -2;
     }
-    
-    return 0;
+
+    return EXIT_SUCCESS;
 }
